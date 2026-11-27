@@ -1,0 +1,153 @@
+# Project "demo" + cluster-wide sample dashboard (native format). For cluster admins.
+# Loaded by provisioning (ConfigMap perses-provisioning), or by hand: percli apply -f provisioning/demo-dashboards.yaml
+# Panels set no datasource: they use the GlobalDatasource "thanos-querier" (default: true).
+# Project "demo" matches no namespace, and its datasource needs cluster-monitoring-view: only users with cluster-wide rights see it. Team dashboards: see templates/tenant-project.yaml.
+kind: Project
+metadata:
+  name: demo
+---
+# Dashboard 1: cluster view (platform metrics: node-exporter, kube-state-metrics, cAdvisor)
+kind: Dashboard
+metadata:
+  name: cluster-overview
+  project: demo
+spec:
+  display:
+    name: Cluster overview
+  duration: 1h
+  variables: []
+  panels:
+    cpuUsage:
+      kind: Panel
+      spec:
+        display:
+          name: Cluster CPU (%)
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: percent
+            sparkline: {}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))
+    memUsage:
+      kind: Panel
+      spec:
+        display:
+          name: Cluster memory (%)
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: percent
+            sparkline: {}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 100 * (1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes))
+    podsRunning:
+      kind: Panel
+      spec:
+        display:
+          name: Pods Running
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: decimal
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum(kube_pod_status_phase{phase="Running"})
+    targetsUp:
+      kind: Panel
+      spec:
+        display:
+          name: Targets up / total
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: percent
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 100 * sum(up) / count(up)
+    cpuByNode:
+      kind: Panel
+      spec:
+        display:
+          name: CPU per node (%)
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            yAxis:
+              format:
+                unit: percent
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])))
+                  seriesNameFormat: "{{instance}}"
+    cpuByNamespace:
+      kind: Panel
+      spec:
+        display:
+          name: Top 10 namespaces - CPU (cores)
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: right
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: topk(10, sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m])))
+                  seriesNameFormat: "{{namespace}}"
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: Summary
+          collapse:
+            open: true
+        items:
+          - {x: 0,  y: 0, width: 6, height: 5, content: {$ref: "#/spec/panels/cpuUsage"}}
+          - {x: 6,  y: 0, width: 6, height: 5, content: {$ref: "#/spec/panels/memUsage"}}
+          - {x: 12, y: 0, width: 6, height: 5, content: {$ref: "#/spec/panels/podsRunning"}}
+          - {x: 18, y: 0, width: 6, height: 5, content: {$ref: "#/spec/panels/targetsUp"}}
+    - kind: Grid
+      spec:
+        display:
+          title: Details
+          collapse:
+            open: true
+        items:
+          - {x: 0,  y: 0, width: 12, height: 9, content: {$ref: "#/spec/panels/cpuByNode"}}
+          - {x: 12, y: 0, width: 12, height: 9, content: {$ref: "#/spec/panels/cpuByNamespace"}}

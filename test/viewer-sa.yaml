@@ -1,0 +1,24 @@
+# Non-admin test identity: "view" on tenant namespace "user" only, nothing cluster-wide.
+# Expected: sees Perses project "user", gets data from its datasource thanos-tenancy,
+# does not see project "demo", is refused on GlobalDatasource thanos-querier.
+#   oc apply -f test/viewer-sa.yaml
+#   TOKEN=$(oc create token perses-viewer-test -n perses --duration=1h)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perses-viewer-test
+  namespace: perses
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: perses-viewer-test-view
+  namespace: user
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: perses-viewer-test
+    namespace: perses

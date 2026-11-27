@@ -1,0 +1,39 @@
+# Rights for the Perses server ServiceAccount (my-perses, created by the Helm chart)
+# so the Kubernetes auth providers work:
+#  - TokenReview: validate the user's token
+#  - SubjectAccessReview: check the user's rights on perses.dev resources per namespace
+#  - list namespaces: build the list of projects a user can see
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: perses-my-perses-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: my-perses
+    namespace: perses
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: perses-namespace-reader
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: perses-my-perses-namespace-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: perses-namespace-reader
+subjects:
+  - kind: ServiceAccount
+    name: my-perses
+    namespace: perses

@@ -1,0 +1,138 @@
+# Tenant project: datasource + dashboards for one namespace.
+# Generated from templates/tenant-project.yaml (placeholder replaced by the namespace name, see README).
+# A Perses project maps to the OpenShift namespace of the same name: users with view/edit/admin
+# on that namespace see/edit the project (COO aggregates perses.dev rights into those roles).
+# Thanos port 9092 only returns series of the namespace given in ?namespace=, and only if the
+# caller's own token has view rights on it.
+kind: Project
+metadata:
+  name: user
+---
+kind: Secret
+metadata:
+  name: thanos-ca
+  project: user
+spec:
+  tlsConfig:
+    caFile: /etc/perses/secrets/service-ca/service-ca.crt
+---
+kind: Datasource
+metadata:
+  name: thanos-tenancy
+  project: user
+spec:
+  default: true
+  plugin:
+    kind: PrometheusDatasource
+    spec:
+      queryParams:
+        namespace: user
+      proxy:
+        kind: HTTPProxy
+        spec:
+          url: https://thanos-querier.openshift-monitoring.svc:9092
+          secret: thanos-ca
+---
+# Team dashboard. No namespace filter needed: Thanos port 9092 restricts every query
+# to the datasource's namespace. Each query names the project datasource explicitly.
+kind: Dashboard
+metadata:
+  name: namespace-workloads
+  project: user
+spec:
+  display:
+    name: Namespace workloads
+  duration: 1h
+  variables: []
+  panels:
+    podCount:
+      kind: Panel
+      spec:
+        display:
+          name: Pods Running
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: decimal
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum(kube_pod_status_phase{phase="Running"})
+    restarts:
+      kind: Panel
+      spec:
+        display:
+          name: Restarts (1h)
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: decimal
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum(increase(kube_pod_container_status_restarts_total[1h])) or vector(0)
+    cpuByPod:
+      kind: Panel
+      spec:
+        display:
+          name: CPU per pod (cores)
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum by (pod) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))
+                  seriesNameFormat: "{{pod}}"
+    memByPod:
+      kind: Panel
+      spec:
+        display:
+          name: Memory per pod (working set)
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            yAxis:
+              format:
+                unit: bytes
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum by (pod) (container_memory_working_set_bytes{container!=""})
+                  seriesNameFormat: "{{pod}}"
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: Workloads
+          collapse:
+            open: true
+        items:
+          - {x: 0,  y: 0, width: 12, height: 4, content: {$ref: "#/spec/panels/podCount"}}
+          - {x: 12, y: 0, width: 12, height: 4, content: {$ref: "#/spec/panels/restarts"}}
+          - {x: 0,  y: 4, width: 12, height: 9, content: {$ref: "#/spec/panels/cpuByPod"}}
+          - {x: 12, y: 4, width: 12, height: 9, content: {$ref: "#/spec/panels/memByPod"}}

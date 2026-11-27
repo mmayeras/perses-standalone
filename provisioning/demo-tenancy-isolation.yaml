@@ -1,0 +1,128 @@
+# Multi-tenancy demo, in tenant project "user".
+# A second datasource in the same project targets namespace "user-not-allowed".
+# The dashboard shows the same panels against both datasources, side by side:
+#  - a user with view on "user" only gets data on the left and
+#    "Forbidden (... verb=get, resource=pods)" on the right: Thanos Querier checks the
+#    caller's own token, whatever the datasource says;
+#  - a cluster admin gets data on both sides.
+kind: Datasource
+metadata:
+  name: thanos-user-not-allowed
+  project: user
+spec:
+  default: false
+  plugin:
+    kind: PrometheusDatasource
+    spec:
+      queryParams:
+        namespace: user-not-allowed
+      proxy:
+        kind: HTTPProxy
+        spec:
+          url: https://thanos-querier.openshift-monitoring.svc:9092
+          secret: thanos-ca
+---
+kind: Dashboard
+metadata:
+  name: tenancy-isolation
+  project: user
+spec:
+  display:
+    name: Tenancy isolation demo
+  duration: 1h
+  variables: []
+  panels:
+    allowedPods:
+      kind: Panel
+      spec:
+        display:
+          name: "namespace user: pods running"
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: decimal
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum(kube_pod_status_phase{phase="Running"}) or vector(0)
+    deniedPods:
+      kind: Panel
+      spec:
+        display:
+          name: "namespace user-not-allowed: pods running"
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format:
+              unit: decimal
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-user-not-allowed}
+                  query: sum(kube_pod_status_phase{phase="Running"}) or vector(0)
+    allowedMem:
+      kind: Panel
+      spec:
+        display:
+          name: "namespace user: memory per pod"
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            yAxis:
+              format:
+                unit: bytes
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-tenancy}
+                  query: sum by (pod) (container_memory_working_set_bytes{container!=""})
+                  seriesNameFormat: "{{pod}}"
+    deniedMem:
+      kind: Panel
+      spec:
+        display:
+          name: "namespace user-not-allowed: memory per pod"
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              position: bottom
+            yAxis:
+              format:
+                unit: bytes
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: thanos-user-not-allowed}
+                  query: sum by (pod) (container_memory_working_set_bytes{container!=""})
+                  seriesNameFormat: "{{pod}}"
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: "Allowed (left) vs not allowed (right)"
+          collapse:
+            open: true
+        items:
+          - {x: 0,  y: 0, width: 12, height: 4, content: {$ref: "#/spec/panels/allowedPods"}}
+          - {x: 12, y: 0, width: 12, height: 4, content: {$ref: "#/spec/panels/deniedPods"}}
+          - {x: 0,  y: 4, width: 12, height: 9, content: {$ref: "#/spec/panels/allowedMem"}}
+          - {x: 12, y: 4, width: 12, height: 9, content: {$ref: "#/spec/panels/deniedMem"}}

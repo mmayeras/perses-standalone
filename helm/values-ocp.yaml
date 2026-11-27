@@ -1,0 +1,63 @@
+# Perses Helm chart (perses/perses 0.24.0) values for OpenShift.
+#   helm upgrade --install my-perses perses/perses --version 0.24.0 -n perses \
+#     -f helm/values-ocp.yaml --skip-schema-validation
+# (the chart schema does not know config.security.authorization.provider yet)
+#
+# Auth model: OpenShift login (oauth-proxy, manifests/20-oauth-proxy.yaml) puts the user's
+# token in the Authorization header. Perses validates it (TokenReview), checks each action
+# with SubjectAccessReview on perses.dev resources (Perses project = namespace), and forwards
+# the same token to Thanos Querier. Every user reads metrics with their own permissions.
+
+# Chart 0.24.0 (latest) defaults to Perses v0.55.0; run the newer patch release.
+image:
+  version: v0.55.1
+
+persistence:
+  securityContext:
+    # Chart default fsGroup: 2000 is refused by SCC restricted-v2. null deletes the key
+    # ({} would not: Helm deep-merges maps). OpenShift assigns the fsGroup itself.
+    fsGroup: null
+
+config:
+  security:
+    enable_auth: true
+    # 32-byte key, Secret perses-encryption-key created by install.sh
+    encryption_key_file: /etc/perses/encryption/key
+    # Datasource secrets may reference files in this folder only (the service CA)
+    secret_file_allowed_directories:
+      - /etc/perses/secrets
+    authentication:
+      providers:
+        kubernetes:
+          enable: true
+    authorization:
+      provider:
+        kubernetes:
+          enable: true
+  # Datasources, projects and dashboards come from ConfigMap perses-provisioning
+  # (folder provisioning/), re-applied at start and every 10 minutes.
+  provisioning:
+    folders:
+      - /etc/perses/provisioning
+    interval: 10m
+
+volumes:
+  - name: service-ca
+    configMap:
+      name: service-ca
+  - name: encryption-key
+    secret:
+      secretName: perses-encryption-key
+  - name: provisioning
+    configMap:
+      name: perses-provisioning
+volumeMounts:
+  - name: service-ca
+    mountPath: /etc/perses/secrets/service-ca
+    readOnly: true
+  - name: encryption-key
+    mountPath: /etc/perses/encryption
+    readOnly: true
+  - name: provisioning
+    mountPath: /etc/perses/provisioning
+    readOnly: true

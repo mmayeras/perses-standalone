@@ -1,0 +1,203 @@
+# OpenShift login in front of Perses.
+# Browser -> Route perses (reencrypt) -> oauth-proxy :8443 -> nginx 127.0.0.1:8081 -> Service my-perses :8080
+# oauth-proxy logs the user in with the OAuthClient "perses" (created by install.sh, scope user:full)
+# and passes the user's OpenShift token in X-Forwarded-Access-Token (--pass-access-token).
+# OpenShift oauth-proxy cannot write it to "Authorization: Bearer", which is the only header Perses
+# reads, so the nginx sidecar copies it there.
+# user:full is required: a ServiceAccount used as OAuth client cannot request it, and a token
+# with a narrower scope is refused by Thanos Querier.
+#
+# Secret perses-oauth-proxy (keys: cookie_secret, client_secret) is created by install.sh.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perses-oauth-proxy
+  namespace: perses
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: perses-token-header
+  namespace: perses
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr warn;
+    pid /tmp/nginx.pid;
+    events { worker_connections 1024; }
+    http {
+      access_log off;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      large_client_header_buffers 4 64k;
+      proxy_http_version 1.1;
+      proxy_buffering off;
+      proxy_read_timeout 300s;
+
+      upstream perses {
+        server my-perses.perses.svc:8080;
+      }
+
+      # Stage 1: entry point for oauth-proxy. localhost only: not reachable from other pods.
+      server {
+        listen 127.0.0.1:8081;
+        client_max_body_size 1m;
+        client_body_buffer_size 1m;   # keep request bodies in memory so $request_body is set
+
+        location / {
+          if ($http_x_forwarded_access_token = "") { return 401; }
+          proxy_pass http://perses;
+          # Always replace any client-sent Authorization with the token oauth-proxy set from the session
+          proxy_set_header Authorization "Bearer $http_x_forwarded_access_token";
+          proxy_set_header X-Forwarded-Access-Token "";
+        }
+
+        # The Prometheus plugin sends reads (query, query_range, labels, series) as form POSTs.
+        # Thanos Querier tenancy port (9092) maps POST to RBAC verb "create" on pods, which "view"
+        # does not grant. Send them to stage 2, carrying the form body in a header.
+        location ~ ^/proxy/.+/api/v1/(query|query_range|labels|series|parse_query)$ {
+          if ($http_x_forwarded_access_token = "") { return 401; }
+          proxy_pass http://127.0.0.1:8082;
+          proxy_set_header X-Form-Body $request_body;
+          proxy_set_header Authorization "Bearer $http_x_forwarded_access_token";
+          proxy_set_header X-Forwarded-Access-Token "";
+        }
+      }
+
+      # Stage 2: rebuild the request as a GET with the form fields in the query string.
+      server {
+        listen 127.0.0.1:8082;
+        location / {
+          proxy_pass http://perses$uri?$args&$http_x_form_body;
+          proxy_method GET;
+          proxy_pass_request_body off;
+          proxy_set_header X-Form-Body "";
+          proxy_set_header Content-Type "";
+          proxy_set_header Content-Length "";
+        }
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perses-oauth-proxy
+  namespace: perses
+  annotations:
+    # service-ca issues the TLS cert used by oauth-proxy; the router trusts it for reencrypt
+    service.beta.openshift.io/serving-cert-secret-name: perses-oauth-proxy-tls
+spec:
+  selector:
+    app: perses-oauth-proxy
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perses-oauth-proxy
+  namespace: perses
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perses-oauth-proxy
+  template:
+    metadata:
+      labels:
+        app: perses-oauth-proxy
+    spec:
+      serviceAccountName: perses-oauth-proxy
+      containers:
+        - name: oauth-proxy
+          # Replaced by install.sh with the cluster's openshift/oauth-proxy image (matches the cluster version)
+          image: OAUTH_PROXY_IMAGE
+          args:
+            - --provider=openshift
+            - --https-address=:8443
+            - --http-address=
+            - --upstream=http://127.0.0.1:8081
+            - --client-id=perses
+            - --client-secret-file=/etc/oauth-proxy/client_secret
+            - --cookie-secret-file=/etc/oauth-proxy/cookie_secret
+            - --scope=user:full
+            - --pass-access-token=true  # session token -> X-Forwarded-Access-Token
+            - --pass-basic-auth=false   # default true: would send Authorization "Basic <user>:"
+            - --skip-provider-button   # go straight to the OpenShift login page
+            - --tls-cert=/etc/tls/private/tls.crt
+            - --tls-key=/etc/tls/private/tls.key
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            httpGet:
+              path: /oauth/healthz
+              port: https
+              scheme: HTTPS
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: oauth-proxy
+              mountPath: /etc/oauth-proxy
+              readOnly: true
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+        - name: token-header
+          # Replaced by install.sh (default registry.redhat.io/ubi9/nginx-126:latest)
+          image: NGINX_IMAGE
+          command: ["nginx", "-c", "/etc/nginx-perses/nginx.conf", "-g", "daemon off;"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: token-header
+              mountPath: /etc/nginx-perses
+              readOnly: true
+      volumes:
+        - name: token-header
+          configMap:
+            name: perses-token-header
+        - name: oauth-proxy
+          secret:
+            secretName: perses-oauth-proxy
+        - name: tls
+          secret:
+            secretName: perses-oauth-proxy-tls
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: perses
+  namespace: perses
+spec:
+  to:
+    kind: Service
+    name: perses-oauth-proxy
+  port:
+    targetPort: https
+  tls:
+    termination: reencrypt
+    insecureEdgeTerminationPolicy: Redirect

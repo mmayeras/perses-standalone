@@ -1,0 +1,24 @@
+# Cluster-wide datasource: Thanos Querier port 9091 (all namespaces).
+# No credentials here: Perses forwards the caller's own token, so only users with
+# cluster-monitoring-view (or cluster-admin) get data. Others get 403 from Thanos.
+# Visible in Perses to users allowed to "get persesglobaldatasources" cluster-wide.
+kind: GlobalSecret
+metadata:
+  name: thanos-querier
+spec:
+  tlsConfig:
+    caFile: /etc/perses/secrets/service-ca/service-ca.crt
+---
+kind: GlobalDatasource
+metadata:
+  name: thanos-querier
+spec:
+  default: true
+  plugin:
+    kind: PrometheusDatasource
+    spec:
+      proxy:
+        kind: HTTPProxy
+        spec:
+          url: https://thanos-querier.openshift-monitoring.svc:9091
+          secret: thanos-querier
