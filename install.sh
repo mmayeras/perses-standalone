@@ -51,8 +51,15 @@ oc apply -f manifests/00-service-ca.yaml -f manifests/10-perses-rbac.yaml
 sed -e "s|OAUTH_PROXY_IMAGE|${OAUTH_PROXY_IMAGE}|" -e "s|NGINX_IMAGE|${NGINX_IMAGE}|" \
   manifests/20-oauth-proxy.yaml | oc apply -f -
 
-# 4. Perses objects (datasources, projects, dashboards) loaded by provisioning
-oc create configmap perses-provisioning -n "$NS" --from-file=provisioning/ \
+# 4. Perses objects (datasources, projects, dashboards) loaded by provisioning.
+# On an ACM hub with observability enabled, also load acm/provisioning/ (project "acm-fleet",
+# which needs a namespace of the same name).
+PROVISIONING=(--from-file=provisioning/)
+if oc get multiclusterobservability observability >/dev/null 2>&1; then
+  oc get ns acm-fleet >/dev/null 2>&1 || oc create ns acm-fleet >/dev/null
+  PROVISIONING+=(--from-file=acm/provisioning/)
+fi
+oc create configmap perses-provisioning -n "$NS" "${PROVISIONING[@]}" \
   --dry-run=client -o yaml | oc apply -f -
 
 # 5. Perses server

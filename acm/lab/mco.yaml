@@ -1,0 +1,35 @@
+# ACM observability sized for a single-node lab hub (one replica where the operator allows it,
+# small volumes). Object storage: Secret thanos-object-storage (S4, see s3-s4.yaml).
+apiVersion: observability.open-cluster-management.io/v1beta2
+kind: MultiClusterObservability
+metadata:
+  name: observability
+spec:
+  observabilityAddonSpec:
+    enableMetrics: true
+    interval: 300
+  storageConfig:
+    storageClass: local-pv
+    metricObjectStorage:
+      name: thanos-object-storage
+      key: thanos.yaml
+    alertmanagerStorageSize: 1Gi
+    ruleStorageSize: 1Gi
+    compactStorageSize: 10Gi
+    receiveStorageSize: 10Gi
+    storeStorageSize: 10Gi
+  advanced:
+    retentionConfig:
+      retentionResolutionRaw: 7d
+      retentionResolution5m: 14d
+      retentionResolution1h: 30d
+    alertmanager: {replicas: 1}
+    grafana: {replicas: 1}
+    observatoriumAPI: {replicas: 1}
+    query: {replicas: 1}
+    queryFrontend: {replicas: 1}
+    queryFrontendMemcached: {replicas: 1}
+    rbacQueryProxy: {replicas: 1}
+    rule: {replicas: 1}
+    store: {replicas: 1}
+    storeMemcached: {replicas: 1}

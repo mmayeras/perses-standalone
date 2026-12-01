@@ -1,0 +1,446 @@
+# ACM multicluster observability in Perses (loaded by install.sh only when a
+# MultiClusterObservability exists on the cluster, i.e. Perses runs on the ACM hub).
+#
+# Datasource: ACM rbac-query-proxy, port 8080 (plain HTTP inside the cluster). It reads the caller's
+# token (forwarded by Perses) and adds cluster="..." to every query, for the managed clusters
+# the user can access: "view" on the hub namespace named after the cluster.
+# Port 8443 (oauth-proxy) is not used: it requires cluster-wide "get namespaces".
+#
+# Project "acm-fleet" = hub namespace "acm-fleet" (created by install.sh). Users need
+# "view" on it to open the dashboard, plus "view" on each managed cluster namespace to see its data.
+# The $cluster variable only lists the clusters the user is allowed to see.
+#
+# Metrics: default MCO allowlist (observability-metrics-allowlist), collected every 5 min:
+# use rate()/increase() windows of 30m or more. The allowlist renames some metrics
+# (e.g. etcd_mvcc_db_total_size_in_bytes -> etcd_debugging_mvcc_db_total_size_in_bytes).
+kind: Project
+metadata:
+  name: acm-fleet
+spec:
+  display:
+    name: ACM fleet
+---
+kind: Datasource
+metadata:
+  name: acm-observability
+  project: acm-fleet
+spec:
+  default: true
+  plugin:
+    kind: PrometheusDatasource
+    spec:
+      proxy:
+        kind: HTTPProxy
+        spec:
+          url: http://rbac-query-proxy.open-cluster-management-observability.svc:8080
+---
+kind: Dashboard
+metadata:
+  name: fleet-overview
+  project: acm-fleet
+spec:
+  display:
+    name: Fleet overview
+    description: Managed clusters health, capacity, workloads, storage and control plane (ACM observability)
+  duration: 6h
+  refreshInterval: 5m
+  variables:
+    - kind: ListVariable
+      spec:
+        name: cluster
+        display:
+          name: Cluster
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: ".*"
+        defaultValue: "$__all"
+        plugin:
+          kind: PrometheusLabelValuesVariable
+          spec:
+            datasource: {kind: PrometheusDatasource, name: acm-observability}
+            labelName: cluster
+            matchers: ["cluster:capacity_cpu_cores:sum"]
+  panels:
+    # ---------- Health ----------
+    clusters:
+      kind: Panel
+      spec:
+        display: {name: Clusters reporting}
+        plugin: {kind: StatChart, spec: {calculation: last-number, format: {unit: decimal}}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count(count by (cluster) (cluster:capacity_cpu_cores:sum{cluster=~"${cluster}"})) or vector(0)
+    nodesNotReady:
+      kind: Panel
+      spec:
+        display: {name: Nodes not ready}
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format: {unit: decimal}
+            thresholds: {steps: [{value: 1, color: "#e02f44"}]}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count(kube_node_status_condition{condition="Ready",status="true",cluster=~"${cluster}"} == 0) or vector(0)
+    degradedOperators:
+      kind: Panel
+      spec:
+        display: {name: Degraded cluster operators}
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format: {unit: decimal}
+            thresholds: {steps: [{value: 1, color: "#e02f44"}]}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count(cluster_operator_conditions{condition="Degraded",cluster=~"${cluster}"} == 1) or vector(0)
+    criticalAlerts:
+      kind: Panel
+      spec:
+        display: {name: Critical alerts firing}
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format: {unit: decimal}
+            thresholds: {steps: [{value: 1, color: "#e02f44"}]}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count(ALERTS{alertstate="firing",severity="critical",cluster=~"${cluster}"}) or vector(0)
+    nonCompliant:
+      kind: Panel
+      spec:
+        display: {name: Non-compliant policies}
+        plugin:
+          kind: StatChart
+          spec:
+            calculation: last-number
+            format: {unit: decimal}
+            thresholds: {steps: [{value: 1, color: "#ff9830"}]}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count(cluster_policy_governance_info{cluster=~"${cluster}"} == 1) or vector(0)
+    versions:
+      kind: Panel
+      spec:
+        display: {name: OpenShift version}
+        plugin:
+          kind: Table
+          spec:
+            columnSettings:
+              - {name: timestamp, hide: true}
+              - {name: value, hide: true}
+              - {name: cluster, header: Cluster}
+              - {name: version, header: Version}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: max by (cluster, version) (cluster_version{type="current",cluster=~"${cluster}"})
+    alertsByCluster:
+      kind: Panel
+      spec:
+        display: {name: Alerts firing by cluster and severity}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: right, mode: table}
+            visual: {display: bar, stack: all}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count by (cluster, severity) (ALERTS{alertstate="firing",alertname!="Watchdog",cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}} {{severity}}"
+    # ---------- Capacity ----------
+    cpuUsage:
+      kind: Panel
+      spec:
+        display: {name: CPU usage (% of capacity)}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: percent-decimal}, min: 0}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (cluster:cpu_usage_cores:sum{cluster=~"${cluster}"}) / sum by (cluster) (cluster:capacity_cpu_cores:sum{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    memUsage:
+      kind: Panel
+      spec:
+        display: {name: Memory usage (% of capacity)}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: percent-decimal}, min: 0}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (cluster:memory_usage_bytes:sum{cluster=~"${cluster}"}) / sum by (cluster) (cluster:capacity_memory_bytes:sum{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    cpuRequests:
+      kind: Panel
+      spec:
+        display: {name: CPU requests (% of capacity)}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: percent-decimal}, min: 0}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (cluster:kube_pod_container_resource_requests:cpu:sum{cluster=~"${cluster}"}) / sum by (cluster) (cluster:capacity_cpu_cores:sum{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    memRequests:
+      kind: Panel
+      spec:
+        display: {name: Memory requests (% of capacity)}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: percent-decimal}, min: 0}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (cluster:kube_pod_container_resource_requests:memory:sum{cluster=~"${cluster}"}) / sum by (cluster) (cluster:capacity_memory_bytes:sum{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    # ---------- Workloads ----------
+    podsByCluster:
+      kind: Panel
+      spec:
+        display: {name: Pods by cluster}
+        plugin: {kind: BarChart, spec: {calculation: last-number, format: {unit: decimal}, sort: desc}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: count by (cluster) (kube_pod_info{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    topNsMem:
+      kind: Panel
+      spec:
+        display: {name: Top 10 namespaces by memory}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: right, mode: table, values: [last]}
+            yAxis: {format: {unit: bytes}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: topk(10, sum by (cluster, namespace) (namespace:container_memory_usage_bytes:sum{cluster=~"${cluster}"}))
+                  seriesNameFormat: "{{cluster}} / {{namespace}}"
+    topNsCpu:
+      kind: Panel
+      spec:
+        display: {name: Top 10 namespaces by CPU (cores)}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: right, mode: table, values: [last]}
+            yAxis: {format: {unit: decimal}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: topk(10, sum by (cluster, namespace) (node_namespace_pod_container:container_cpu_usage_seconds_total:sum{cluster=~"${cluster}"}))
+                  seriesNameFormat: "{{cluster}} / {{namespace}}"
+    vmsRunning:
+      kind: Panel
+      spec:
+        display: {name: Virtual machines running (OpenShift Virtualization)}
+        plugin: {kind: BarChart, spec: {calculation: last-number, format: {unit: decimal}, sort: desc}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (cnv:vmi_status_running:count{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    # ---------- Storage ----------
+    topPvc:
+      kind: Panel
+      spec:
+        display: {name: Top 10 fullest PVCs}
+        plugin: {kind: BarChart, spec: {calculation: last-number, format: {unit: percent-decimal}, sort: desc}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: topk(10, 1 - max by (cluster, namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes{cluster=~"${cluster}"}) / max by (cluster, namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{cluster=~"${cluster}"}))
+                  seriesNameFormat: "{{cluster}} / {{namespace}} / {{persistentvolumeclaim}}"
+    nodeFs:
+      kind: Panel
+      spec:
+        display: {name: Node root filesystem used}
+        plugin: {kind: BarChart, spec: {calculation: last-number, format: {unit: percent-decimal}, sort: desc}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: max by (cluster, instance) (1 - node_filesystem_avail_bytes{mountpoint="/sysroot",cluster=~"${cluster}"} / node_filesystem_size_bytes{mountpoint="/sysroot",cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}} / {{instance}}"
+    # ---------- Control plane ----------
+    etcdDbSize:
+      kind: Panel
+      spec:
+        display: {name: etcd database size}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: bytes}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: max by (cluster) (etcd_debugging_mvcc_db_total_size_in_bytes{cluster=~"${cluster}"})
+                  seriesNameFormat: "{{cluster}}"
+    etcdFsync:
+      kind: Panel
+      spec:
+        display: {name: etcd WAL fsync p99}
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend: {position: bottom}
+            yAxis: {format: {unit: seconds}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: histogram_quantile(0.99, sum by (cluster, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{cluster=~"${cluster}"}[30m])))
+                  seriesNameFormat: "{{cluster}}"
+    etcdLeaderChanges:
+      kind: Panel
+      spec:
+        display: {name: etcd leader changes (1h)}
+        plugin: {kind: BarChart, spec: {calculation: last-number, format: {unit: decimal}, sort: desc}}
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  datasource: {kind: PrometheusDatasource, name: acm-observability}
+                  query: sum by (cluster) (increase(etcd_server_leader_changes_seen_total{cluster=~"${cluster}"}[1h]))
+                  seriesNameFormat: "{{cluster}}"
+  layouts:
+    - kind: Grid
+      spec:
+        display: {title: Health, collapse: {open: true}}
+        items:
+          - {x: 0,  y: 0, width: 5, height: 4, content: {$ref: "#/spec/panels/clusters"}}
+          - {x: 5,  y: 0, width: 5, height: 4, content: {$ref: "#/spec/panels/nodesNotReady"}}
+          - {x: 10, y: 0, width: 5, height: 4, content: {$ref: "#/spec/panels/degradedOperators"}}
+          - {x: 15, y: 0, width: 4, height: 4, content: {$ref: "#/spec/panels/criticalAlerts"}}
+          - {x: 19, y: 0, width: 5, height: 4, content: {$ref: "#/spec/panels/nonCompliant"}}
+          - {x: 0,  y: 4, width: 8, height: 8, content: {$ref: "#/spec/panels/versions"}}
+          - {x: 8,  y: 4, width: 16, height: 8, content: {$ref: "#/spec/panels/alertsByCluster"}}
+    - kind: Grid
+      spec:
+        display: {title: Capacity, collapse: {open: true}}
+        items:
+          - {x: 0,  y: 0, width: 12, height: 8, content: {$ref: "#/spec/panels/cpuUsage"}}
+          - {x: 12, y: 0, width: 12, height: 8, content: {$ref: "#/spec/panels/memUsage"}}
+          - {x: 0,  y: 8, width: 12, height: 8, content: {$ref: "#/spec/panels/cpuRequests"}}
+          - {x: 12, y: 8, width: 12, height: 8, content: {$ref: "#/spec/panels/memRequests"}}
+    - kind: Grid
+      spec:
+        display: {title: Workloads, collapse: {open: true}}
+        items:
+          - {x: 0,  y: 0, width: 12, height: 7, content: {$ref: "#/spec/panels/podsByCluster"}}
+          - {x: 12, y: 0, width: 12, height: 7, content: {$ref: "#/spec/panels/vmsRunning"}}
+          - {x: 0,  y: 7, width: 12, height: 9, content: {$ref: "#/spec/panels/topNsMem"}}
+          - {x: 12, y: 7, width: 12, height: 9, content: {$ref: "#/spec/panels/topNsCpu"}}
+    - kind: Grid
+      spec:
+        display: {title: Storage, collapse: {open: true}}
+        items:
+          - {x: 0,  y: 0, width: 14, height: 8, content: {$ref: "#/spec/panels/topPvc"}}
+          - {x: 14, y: 0, width: 10, height: 8, content: {$ref: "#/spec/panels/nodeFs"}}
+    - kind: Grid
+      spec:
+        display: {title: Control plane, collapse: {open: false}}
+        items:
+          - {x: 0,  y: 0, width: 9, height: 8, content: {$ref: "#/spec/panels/etcdDbSize"}}
+          - {x: 9,  y: 0, width: 9, height: 8, content: {$ref: "#/spec/panels/etcdFsync"}}
+          - {x: 18, y: 0, width: 6, height: 8, content: {$ref: "#/spec/panels/etcdLeaderChanges"}}

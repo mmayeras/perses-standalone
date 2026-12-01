@@ -1,0 +1,102 @@
+# LAB ONLY: S4 (https://github.com/rh-aiservices-bu/s4, Ceph RGW with a POSIX backend + web UI)
+# as S3 object storage for ACM observability. Community project, not supported.
+# S3 API: http://s4.s3-lab.svc:7480 (path-style). Web UI: port 5000, not exposed (oc port-forward).
+# Secret s4-credentials (S3 keys + UI login) is created by enable-observability.sh.
+# Bucket "thanos" is created by the Job below.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: s3-lab
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: s4-data
+  namespace: s3-lab
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-pv
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s4
+  namespace: s3-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: s4}
+  template:
+    metadata:
+      labels: {app: s4}
+    spec:
+      containers:
+        - name: s4
+          image: quay.io/rh-aiservices-bu/s4:latest
+          envFrom:
+            - secretRef: {name: s4-credentials}
+          ports:
+            - {name: s3-api, containerPort: 7480}
+            - {name: web-ui, containerPort: 5000}
+          readinessProbe:
+            tcpSocket: {port: s3-api}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/ceph/radosgw}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: s4-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s4
+  namespace: s3-lab
+spec:
+  selector: {app: s4}
+  ports:
+    - {name: s3-api, port: 7480, targetPort: s3-api}
+    - {name: web-ui, port: 5000, targetPort: web-ui}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: make-bucket
+  namespace: s3-lab
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: aws
+          image: docker.io/amazon/aws-cli:latest
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              E="--endpoint-url http://s4.s3-lab.svc:7480"
+              aws $E s3api head-bucket --bucket thanos 2>/dev/null && exit 0
+              aws $E s3 mb s3://thanos
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: AWS_DEFAULT_REGION, value: us-east-1}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: s4-credentials, key: AWS_ACCESS_KEY_ID}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: s4-credentials, key: AWS_SECRET_ACCESS_KEY}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            runAsNonRoot: true
+            seccompProfile: {type: RuntimeDefault}
